@@ -1,6 +1,6 @@
 {
   "name": "model-behavior-spec",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Test your data and ML models beyond accuracy — DataContract & ModelContract behavioral testing with reproducible failure replay.",
   "type": "module",
   "main": "./dist/index.cjs",
