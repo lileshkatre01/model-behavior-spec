@@ -14,6 +14,9 @@ export type {
 export { createSeededRng } from "./generation/rng.js";
 export type { SeededRng } from "./generation/rng.js";
 
+export { matchesConditions, sampleRows } from "./generation/sampler.js";
+export type { ConditionClause, ConditionMap } from "./generation/sampler.js";
+
 export { validateFeatureSchema, validateRows } from "./validation/schema.js";
 
 export { functionAdapter } from "./adapters/function-adapter.js";
@@ -40,3 +43,21 @@ export type {
   DataContractOptions,
   DataContractReportData,
 } from "./data/data-contract.js";
+
+export { ModelContract, ModelContractReport } from "./core/model-contract.js";
+export type {
+  ModelContractOptions,
+  ModelContractReportData,
+} from "./core/model-contract.js";
+
+export type {
+  BehavioralRuleType,
+  ModelFailureRecord,
+  PerturbationPair,
+  RuleEvaluationOutcome,
+} from "./rules/types.js";
+
+export type { MonotonicityRuleConfig } from "./rules/monotonicity.js";
+export type { InvarianceRuleConfig } from "./rules/invariance.js";
+export type { BoundaryRuleConfig } from "./rules/boundary.js";
+export type { CounterfactualRuleConfig } from "./rules/counterfactual.js";
