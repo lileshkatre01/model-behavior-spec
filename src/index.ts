@@ -47,6 +47,13 @@ export type {
   DataContractReportData,
 } from "./data/data-contract.js";
 
+export { printDatasetProfile, profileDataset } from "./data/profiler.js";
+export type {
+  AutoTrendInsight,
+  ColumnProfile,
+  DatasetProfile,
+} from "./data/profiler.js";
+
 export { ModelContract, ModelContractReport } from "./core/model-contract.js";
 export type {
   ModelContractOptions,
@@ -75,8 +82,10 @@ export type {
 export {
   renderDataReportHTML,
   renderModelReportHTML,
+  renderUnifiedReportHTML,
   writeHTMLReport,
 } from "./reporting/html-export.js";
+export type { UnifiedReportInput } from "./reporting/html-export.js";
 
 export { runCli } from "./cli-runner.js";
 export type { PortableSpecFile } from "./cli-runner.js";

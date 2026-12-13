@@ -2,6 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ModelContractReportData } from "../core/model-contract.js";
 import type { DataContractReportData } from "../data/data-contract.js";
+import type { DatasetProfile } from "../data/profiler.js";
+import type { ReplayReportData } from "../failures/store.js";
 
 function escapeHtml(value: unknown): string {
   return String(value)
@@ -164,6 +166,124 @@ export function renderDataReportHTML(report: DataContractReportData): string {
     </table>
     <h2>Row Issues (${report.rowIssues.length} total)</h2>
     ${issuesSection}`
+  );
+}
+
+export interface UnifiedReportInput {
+  readonly dataFile?: string;
+  readonly profile: DatasetProfile;
+  readonly dataReport: DataContractReportData;
+  readonly modelReport?: ModelContractReportData;
+  readonly replayReport?: ReplayReportData;
+}
+
+/** Renders a combined all-in-one HTML report covering Dataset Profile, DataContract, ModelContract, and Replay. */
+export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
+  const { dataFile, profile, dataReport, modelReport, replayReport } = input;
+  const overallPassed =
+    dataReport.passed &&
+    (modelReport?.passed ?? true) &&
+    (replayReport?.passed ?? true);
+  const badge = `<span class="badge ${overallPassed ? "pass" : "fail"}">${overallPassed ? "PASS" : "FAIL"}</span>`;
+
+  const cards = `
+  <div class="cards">
+    <div class="card"><div class="label">Overall Status</div><div class="val">${badge}</div></div>
+    <div class="card"><div class="label">Dataset Rows &times; Cols</div><div class="val">${profile.totalRows} &times; ${profile.totalColumns}</div></div>
+    <div class="card"><div class="label">Data Checks (Pass/Fail)</div><div class="val">${dataReport.summary.passCount} / ${dataReport.summary.failCount}</div></div>
+    <div class="card"><div class="label">Model Failures</div><div class="val">${modelReport ? modelReport.summary.totalFailures : "N/A"}</div></div>
+  </div>`;
+
+  const profileRows = profile.columns
+    .map((c) => {
+      const range =
+        c.min !== undefined && c.max !== undefined
+          ? `${c.min} .. ${c.max} (mean ${c.mean})`
+          : c.sampleValues.join(", ");
+      return `<tr>
+        <td><code>${escapeHtml(c.column)}</code></td>
+        <td>${escapeHtml(c.type)}</td>
+        <td>${c.uniqueCount}</td>
+        <td>${c.missingCount} (${(c.missingRate * 100).toFixed(1)}%)</td>
+        <td><code>${escapeHtml(range)}</code></td>
+      </tr>`;
+    })
+    .join("\n");
+
+  const dataCheckRows = dataReport.checks
+    .map(
+      (c) => `<tr>
+      <td><code>${escapeHtml(c.id)}</code></td>
+      <td>${escapeHtml(c.kind)}</td>
+      <td><span class="badge ${escapeHtml(c.status)}">${escapeHtml(c.status.toUpperCase())}</span></td>
+      <td>${escapeHtml(c.message)}</td>
+    </tr>`
+    )
+    .join("\n");
+
+  let modelSection = "";
+  if (modelReport) {
+    const ruleRows = modelReport.rules
+      .map(
+        (r) => `<tr>
+        <td><code>${escapeHtml(r.ruleId)}</code></td>
+        <td>${escapeHtml(r.ruleType)}</td>
+        <td><code>${escapeHtml(r.feature)}</code></td>
+        <td><span class="badge ${escapeHtml(r.status)}">${escapeHtml(r.status.toUpperCase())}</span></td>
+        <td>${r.passCount} / ${r.warnCount} / ${r.failCount}</td>
+      </tr>`
+      )
+      .join("\n");
+
+    const failureRows = modelReport.failures
+      .slice(0, 40)
+      .map(
+        (f) => `<tr>
+        <td><code>${escapeHtml(f.ruleId)}</code></td>
+        <td>${f.rowIndex}</td>
+        <td>${f.originalOutput} &rarr; ${f.modifiedOutput}</td>
+        <td>${escapeHtml(f.reason)}</td>
+      </tr>`
+      )
+      .join("\n");
+
+    modelSection = `
+    <h2>ModelContract Rules (${escapeHtml(modelReport.modelName)})</h2>
+    <table>
+      <thead><tr><th>Rule ID</th><th>Type</th><th>Feature</th><th>Status</th><th>Pass / Warn / Fail</th></tr></thead>
+      <tbody>${ruleRows}</tbody>
+    </table>
+    ${
+      modelReport.failures.length > 0
+        ? `<h2>Model Failures (${modelReport.failures.length} total)</h2>
+           <table><thead><tr><th>Rule</th><th>Row</th><th>Outputs</th><th>Reason</th></tr></thead><tbody>${failureRows}</tbody></table>`
+        : ""
+    }`;
+  }
+
+  let replaySection = "";
+  if (replayReport) {
+    replaySection = `
+    <h2>Regression Replay</h2>
+    <p>Replayed: <strong>${replayReport.totalReplayed}</strong> | Resolved: <strong>${replayReport.resolvedCount}</strong> | Still Failing: <strong>${replayReport.stillFailingCount}</strong></p>`;
+  }
+
+  return wrapHtmlShell(
+    "mbs • Unified Data & Model Behavior Report",
+    dataFile ? `Source: ${dataFile}` : "Automated Contract Verification",
+    `${cards}
+    <h2>Dataset Column Health Profile</h2>
+    <table>
+      <thead><tr><th>Column</th><th>Type</th><th>Unique</th><th>Missing</th><th>Range / Samples</th></tr></thead>
+      <tbody>${profileRows}</tbody>
+    </table>
+    <h2>DataContract Checks</h2>
+    <table>
+      <thead><tr><th>Check ID</th><th>Kind</th><th>Status</th><th>Message</th></tr></thead>
+      <tbody>${dataCheckRows}</tbody>
+    </table>
+    ${modelSection}
+    ${replaySection}`
   );
 }
 

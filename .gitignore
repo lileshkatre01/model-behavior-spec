@@ -11,6 +11,7 @@ Thumbs.db
 
 # Generated Test / Report Artifacts
 artifacts/
+mbs-artifacts/
 *.tsbuildinfo
 
 # Environment Files

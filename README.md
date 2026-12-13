@@ -37,37 +37,38 @@ npm install -g model-behavior-spec
 
 ## 3 Ways to Use It
 
-### 1. Zero-Code CLI (Terminal / CI/CD / Notebooks)
+### 1. One-Command CLI (`mbs` / `model-behavior-spec`)
 
-Infer a portable `model-spec.json` directly from a CSV/JSON dataset:
+After installing (`npm i -D model-behavior-spec` or `npm i -g model-behavior-spec`), you get the short **`mbs`** command:
+
+**Instant One-Command Full Summary (Zero Flags Required):**
 
 ```bash
-npx model-behavior-spec init --data ./data/eval.csv --out ./model-spec.json
+# Auto-profile dataset, detect IDs & trends, validate schema, and save HTML/JSON reports
+npx mbs ./data/reviews.csv --open
+
+# Or include your live model URL (auto-detects output key, tests boundaries & ID invariance)
+npx mbs ./data/eval.csv --url http://localhost:8000/predict --open
+
+# Interactive wizard (saves model-spec.json so next time just run `npx mbs`)
+npx mbs init
+npx mbs
 ```
 
-Run dataset + live HTTP inference checks in one command:
+**Manual / Specific Control (CI/CD & Custom Rules):**
 
 ```bash
-npx model-behavior-spec check \
+npx mbs check \
   --data ./data/eval.csv \
   --url http://localhost:8000/predict \
-  --output-key predictions \
   --monotonic "+debt,-income" \
-  --invariant "user_id" \
-  --failures-out ./artifacts/failed_cases.json \
-  --html-out ./artifacts/report.html
+  --invariant "user_id"
+
+# Replay saved failures after deploying Model v2:
+npx mbs replay --url http://localhost:8000/predict
 ```
 
-Replay saved failures after deploying Model v2:
-
-```bash
-npx model-behavior-spec replay \
-  --failures ./artifacts/failed_cases.json \
-  --url http://localhost:8000/predict \
-  --output-key predictions
-```
-
-*(Exits with code `1` on failures by default—ready for GitHub Actions / GitLab CI gating.)*
+*(Outputs are automatically saved to `./mbs-artifacts/` — `report.html`, `report.json`, and `failed_cases.json` — and exits with code `1` on failures for CI gating.)*
 
 ### 2. Quick 3-Line Helper (`quickCheck` & `quickDataCheck`)
 

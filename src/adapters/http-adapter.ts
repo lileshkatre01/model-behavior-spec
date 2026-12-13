@@ -14,6 +14,18 @@ export interface HttpAdapterOptions {
   readonly extractOutputs?: (json: unknown, expectedCount: number) => number[];
 }
 
+const COMMON_OUTPUT_KEYS = [
+  "predictions",
+  "prediction",
+  "preds",
+  "outputs",
+  "output",
+  "y_pred",
+  "scores",
+  "probabilities",
+  "failure_probability",
+];
+
 function defaultExtractOutputs(
   json: unknown,
   expectedCount: number,
@@ -23,11 +35,13 @@ function defaultExtractOutputs(
 
   if (!Array.isArray(json) && json !== null && typeof json === "object") {
     const obj = json as Record<string, unknown>;
-    const key = outputKey ?? (Array.isArray(obj["predictions"]) ? "predictions" : undefined);
+    const key =
+      outputKey ?? COMMON_OUTPUT_KEYS.find((k) => k in obj && (Array.isArray(obj[k]) || (expectedCount === 1 && typeof obj[k] === "number")));
     if (key && key in obj) {
       rawList = obj[key];
-    } else if (expectedCount === 1 && outputKey && typeof obj[outputKey] === "number") {
-      rawList = [obj[outputKey]];
+    }
+    if (expectedCount === 1 && !Array.isArray(rawList) && typeof rawList === "number") {
+      rawList = [rawList];
     }
   }
 

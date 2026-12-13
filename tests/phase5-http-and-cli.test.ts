@@ -120,11 +120,14 @@ describe("Phase 5: HTTP Adapter & Zero-Code CLI", () => {
         failuresPath,
         "--html-out",
         htmlPath,
+        "--json-out",
+        join(dir, "report.json"),
       ]);
       expect(failCode).toBe(1);
 
       const html = await readFile(htmlPath, "utf-8");
-      expect(html).toContain("ModelBehaviorSpec Report");
+      expect(html).toContain("Unified Data &amp; Model Behavior Report");
+      expect(html).toContain("ModelContract Rules");
 
       // 3. CLI replay against broken model -> still fails (1)
       const replayBrokenCode = await runCli([
