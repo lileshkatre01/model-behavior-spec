@@ -22,3 +22,21 @@ export type {
   FunctionAdapterOptions,
   SinglePredictFn,
 } from "./adapters/function-adapter.js";
+
+export { loadCSV, parseCSV } from "./data/csv-loader.js";
+export type { CsvParseOptions } from "./data/csv-loader.js";
+
+export { evaluateEmpiricalTrend } from "./data/trend.js";
+export type { EmpiricalTrendResult, EmpiricalTrendSpec } from "./data/trend.js";
+
+export {
+  DataContract,
+  DataContractReport,
+  inferSchema,
+  quickDataCheck,
+} from "./data/data-contract.js";
+export type {
+  DataCheckResult,
+  DataContractOptions,
+  DataContractReportData,
+} from "./data/data-contract.js";
