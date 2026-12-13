@@ -1,5 +1,8 @@
 # model-behavior-spec
 
+[![CI](https://github.com/lileshkatre01/model-behavior-spec/actions/workflows/ci.yml/badge.svg)](https://github.com/lileshkatre01/model-behavior-spec/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 > **Test your data and ML models beyond accuracy.**
 
 `model-behavior-spec` is a lightweight, zero-bloat TypeScript/npm library for validating **analytics datasets (`DataContract`)** and **trained AI/ML models (`ModelContract`)** against explicit domain expectations—with versioned failure replay and CI/CD gating.
