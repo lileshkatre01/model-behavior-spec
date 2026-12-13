@@ -7,7 +7,7 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "model-behavior-spec": "./dist/cli.js"
+    "model-behavior-spec": "dist/cli.js"
   },
   "exports": {
     ".": {
