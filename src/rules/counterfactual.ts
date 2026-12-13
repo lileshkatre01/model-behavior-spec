@@ -116,6 +116,10 @@ export function evaluateCounterfactualPairs(
         reason: belowMin
           ? `Counterfactual sensitivity too low on "${rule.feature}": |delta|=${absChange.toFixed(4)} < minChange ${rule.minChange}.`
           : `Counterfactual sensitivity too high on "${rule.feature}": |delta|=${absChange.toFixed(4)} > maxChange ${rule.maxChange}.`,
+        ruleMeta: {
+          ...(rule.minChange !== undefined ? { minChange: rule.minChange } : {}),
+          ...(rule.maxChange !== undefined ? { maxChange: rule.maxChange } : {}),
+        },
         ...(rule.rationale !== undefined ? { rationale: rule.rationale } : {}),
       });
     }

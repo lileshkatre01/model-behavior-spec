@@ -166,6 +166,7 @@ export function evaluateMonotonicityPairs(
         observedDelta: Number(rawDiff.toFixed(6)),
         effectiveTolerance: effTol,
         reason: `Monotonicity (${rule.direction}) violated on "${rule.feature}": input ${xOrig} -> ${xMod}, prediction ${yOrig} -> ${yMod} (violation ${violation.toFixed(4)} > tol ${effTol}).`,
+        ruleMeta: { direction: rule.direction },
         ...(rule.rationale !== undefined ? { rationale: rule.rationale } : {}),
       });
     }

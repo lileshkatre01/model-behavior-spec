@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { renderDataReportHTML, writeHTMLReport } from "../reporting/html-export.js";
 import type {
   DataRow,
   FeatureSchema,
@@ -125,6 +126,11 @@ export class DataContractReport {
   async exportJSON(filePath: string): Promise<void> {
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, JSON.stringify(this.data, null, 2), "utf-8");
+  }
+
+  /** Exports a self-contained HTML data validation report. */
+  async exportHTML(filePath: string): Promise<void> {
+    await writeHTMLReport(filePath, renderDataReportHTML(this.data));
   }
 }
 

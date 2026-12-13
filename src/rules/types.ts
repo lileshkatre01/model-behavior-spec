@@ -1,4 +1,4 @@
-import type { DataRow, RuleStatus } from "../types.js";
+import type { DataRow, MonotonicDirection, RuleStatus } from "../types.js";
 
 export type BehavioralRuleType =
   | "monotonicity"
@@ -10,6 +10,15 @@ export interface PerturbationPair {
   readonly rowIndex: number;
   readonly originalInput: DataRow;
   readonly modifiedInput: DataRow;
+}
+
+/** Rule parameters attached to failure records for exact deterministic replay. */
+export interface FailureRuleMetadata {
+  readonly direction?: MonotonicDirection;
+  readonly outputMin?: number;
+  readonly outputMax?: number;
+  readonly minChange?: number;
+  readonly maxChange?: number;
 }
 
 export interface ModelFailureRecord {
@@ -25,6 +34,7 @@ export interface ModelFailureRecord {
   readonly effectiveTolerance: number;
   readonly reason: string;
   readonly rationale?: string;
+  readonly ruleMeta?: FailureRuleMetadata;
 }
 
 export interface RuleEvaluationOutcome {

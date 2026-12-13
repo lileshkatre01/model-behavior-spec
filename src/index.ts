@@ -50,8 +50,34 @@ export type {
   ModelContractReportData,
 } from "./core/model-contract.js";
 
+export { quickCheck } from "./core/quick-check.js";
+export type { QuickCheckOptions } from "./core/quick-check.js";
+
+export {
+  FAILURE_SCHEMA_VERSION,
+  PACKAGE_VERSION,
+  ReplayReport,
+  createFailureStorePayload,
+  loadFailures,
+  replayFailures,
+  saveFailureStore,
+} from "./failures/store.js";
+export type {
+  FailureStorePayload,
+  ReplayCaseResult,
+  ReplayOptions,
+  ReplayReportData,
+} from "./failures/store.js";
+
+export {
+  renderDataReportHTML,
+  renderModelReportHTML,
+  writeHTMLReport,
+} from "./reporting/html-export.js";
+
 export type {
   BehavioralRuleType,
+  FailureRuleMetadata,
   ModelFailureRecord,
   PerturbationPair,
   RuleEvaluationOutcome,

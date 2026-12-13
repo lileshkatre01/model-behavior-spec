@@ -107,6 +107,10 @@ export function evaluateBoundaryResults(
         reason: !validFinite
           ? `Boundary value "${String(pair.modifiedInput[rule.feature])}" produced non-finite output: ${String(yMod)}.`
           : `Boundary prediction ${yMod} outside allowed output range [${outMin}, ${outMax}].`,
+        ruleMeta: {
+          ...(rule.outputMin !== undefined ? { outputMin: rule.outputMin } : {}),
+          ...(rule.outputMax !== undefined ? { outputMax: rule.outputMax } : {}),
+        },
         ...(rule.rationale !== undefined ? { rationale: rule.rationale } : {}),
       });
     }

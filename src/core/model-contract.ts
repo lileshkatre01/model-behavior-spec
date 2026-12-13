@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { createFailureStorePayload, saveFailureStore } from "../failures/store.js";
 import { createSeededRng, type SeededRng } from "../generation/rng.js";
+import { renderModelReportHTML, writeHTMLReport } from "../reporting/html-export.js";
 import { matchesConditions, sampleRows, type ConditionMap } from "../generation/sampler.js";
 import {
   buildBoundaryPairs,
@@ -111,6 +113,20 @@ export class ModelContractReport {
   async exportJSON(filePath: string): Promise<void> {
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, JSON.stringify(this.data, null, 2), "utf-8");
+  }
+
+  /** Saves recorded failures in a versioned JSON format for regression replay. */
+  async saveFailures(filePath: string): Promise<void> {
+    const payload = createFailureStorePayload(this.data.failures, {
+      modelName: this.data.modelName,
+      seed: this.data.seed,
+    });
+    await saveFailureStore(filePath, payload);
+  }
+
+  /** Exports a self-contained HTML report for team/stakeholder review. */
+  async exportHTML(filePath: string): Promise<void> {
+    await writeHTMLReport(filePath, renderModelReportHTML(this.data));
   }
 }
 
