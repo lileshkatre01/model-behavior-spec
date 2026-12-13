@@ -43,6 +43,14 @@
   ],
   "author": "Lilesh Katre",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lileshkatre01/model-behavior-spec.git"
+  },
+  "homepage": "https://github.com/lileshkatre01/model-behavior-spec#readme",
+  "bugs": {
+    "url": "https://github.com/lileshkatre01/model-behavior-spec/issues"
+  },
   "engines": {
     "node": ">=18.0.0"
   },
