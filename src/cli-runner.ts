@@ -7,10 +7,11 @@ import { httpAdapter } from "./adapters/http-adapter.js";
 import { ModelContract, type ModelContractReport } from "./core/model-contract.js";
 import { loadCSV } from "./data/csv-loader.js";
 import { DataContract, inferSchema } from "./data/data-contract.js";
-import { printDatasetProfile, profileDataset } from "./data/profiler.js";
+import { printDatasetProfile, profileDataset, type DatasetProfile } from "./data/profiler.js";
 import type { EmpiricalTrendSpec } from "./data/trend.js";
 import { replayFailures, type ReplayReport } from "./failures/store.js";
 import { renderUnifiedReportHTML, writeHTMLReport } from "./reporting/html-export.js";
+import { printProjectScan, scanProject } from "./scanner/project-scanner.js";
 import type { DataRow, FeatureSchema, MonotonicDirection } from "./types.js";
 
 export interface PortableSpecFile {
@@ -320,39 +321,28 @@ async function handleCheck(
     ? (JSON.parse(await readFile(specPath, "utf-8")) as PortableSpecFile)
     : undefined;
 
+  const projectScan = await scanProject(process.cwd());
+  printProjectScan(projectScan);
+
   let dataPath = getStringFlag(flags, "data") ?? positionalData ?? specFile?.dataFile;
-  if (!dataPath) {
-    const found = await discoverCsvFiles();
-    if (found.length === 0) {
-      printHelp();
-      throw new Error("No dataset specified and no CSV files found in ./ or ./data/.");
-    }
-    dataPath = found[0] as string;
-    console.log(`[Auto-Detected Dataset] Using "${dataPath}"${found.length > 1 ? ` (also found: ${found.slice(1).join(", ")})` : ""}`);
+  if (!dataPath && projectScan.datasets.length > 0) {
+    dataPath = projectScan.datasets[0]!.path;
+    console.log(
+      `\n[Auto-Selected Dataset] ${dataPath}${
+        projectScan.datasets.length > 1
+          ? ` (+${projectScan.datasets.length - 1} more in project)`
+          : ""
+      }`
+    );
   }
 
-  const rows = await loadDatasetFile(dataPath);
-  const features = specFile?.features ?? inferSchema(rows);
-  const profile = profileDataset(rows, features);
-  printDatasetProfile(profile);
-
-  const dataContract = new DataContract({ features });
-  for (const col of specFile?.data?.unique ?? []) dataContract.expectUnique(col);
-  for (const col of parseListFlag(getStringFlag(flags, "unique"))) dataContract.expectUnique(col);
-  for (const [col, maxRate] of Object.entries(specFile?.data?.maxMissingRate ?? {})) {
-    dataContract.expectMaxMissingRate(col, maxRate);
-  }
-  for (const trend of specFile?.data?.trends ?? []) dataContract.expectTrend(trend);
-  for (const t of parseListFlag(getStringFlag(flags, "trend"))) {
-    dataContract.expectTrend(parseTrendToken(t));
-  }
-
-  const dataReport = dataContract.validate(rows);
-  dataReport.printSummary();
-
-  let allPassed = dataReport.passed;
+  let profile: DatasetProfile | undefined;
+  let dataReport: ReturnType<DataContract["validate"]> | undefined;
   let modelReport: ModelContractReport | undefined;
   let replayReport: ReplayReport | undefined;
+
+  const purityFailed = projectScan.purityChecks.some((c) => c.status === "fail");
+  let allPassed = !purityFailed;
 
   const url =
     getStringFlag(flags, "url") ??
@@ -369,71 +359,99 @@ async function handleCheck(
     ...(specFile?.model?.boundary ?? []),
     ...parseListFlag(getStringFlag(flags, "boundary")),
   ];
-
   const hasExplicitModelRules =
     monotonicTokens.length > 0 || invariantCols.length > 0 || boundaryCols.length > 0;
 
-  // One-command smart mode: if --url is passed with zero explicit rules, auto-test boundary + ID invariance
-  const shouldRunModel = Boolean(url) || hasExplicitModelRules;
-  if (shouldRunModel) {
-    if (!url) {
-      throw new Error("Model rules were specified, so --url (or model.url in spec) is required.");
+  if (dataPath) {
+    const rows = await loadDatasetFile(dataPath);
+    const features = specFile?.features ?? inferSchema(rows);
+    profile = profileDataset(rows, features);
+    printDatasetProfile(profile);
+
+    const dataContract = new DataContract({ features });
+    for (const col of specFile?.data?.unique ?? []) dataContract.expectUnique(col);
+    for (const col of parseListFlag(getStringFlag(flags, "unique"))) dataContract.expectUnique(col);
+    for (const [col, maxRate] of Object.entries(specFile?.data?.maxMissingRate ?? {})) {
+      dataContract.expectMaxMissingRate(col, maxRate);
     }
-    const outputKey = getStringFlag(flags, "output-key") ?? specFile?.model?.outputKey;
-    const model = httpAdapter({
-      url,
-      ...(outputKey ? { outputKey } : {}),
-    });
+    for (const trend of specFile?.data?.trends ?? []) dataContract.expectTrend(trend);
+    for (const t of parseListFlag(getStringFlag(flags, "trend"))) {
+      dataContract.expectTrend(parseTrendToken(t));
+    }
 
-    const tolFlag = getStringFlag(flags, "tolerance");
-    const tolerance = tolFlag ? Number(tolFlag) : (specFile?.model?.tolerance ?? 0.01);
+    dataReport = dataContract.validate(rows);
+    dataReport.printSummary();
+    allPassed = allPassed && dataReport.passed;
 
-    const modelContract = new ModelContract({
-      model,
-      features,
-      seed: specFile?.model?.seed ?? 42,
-      ...(specFile?.model?.maxSamples !== undefined
-        ? { maxSamples: specFile.model.maxSamples }
-        : {}),
-    });
-
-    if (hasExplicitModelRules) {
-      for (const token of monotonicTokens) {
-        const { feature, direction } = parseMonotonicToken(token);
-        modelContract.addMonotonicity({ feature, direction, tolerance });
+    // One-command smart mode: if --url is passed with zero explicit rules, auto-test boundary + ID invariance
+    const shouldRunModel = Boolean(url) || hasExplicitModelRules;
+    if (shouldRunModel) {
+      if (!url) {
+        throw new Error("Model rules were specified, so --url (or model.url in spec) is required.");
       }
-      for (const col of invariantCols) {
-        modelContract.addInvariance({ feature: col, tolerance });
+      const outputKey = getStringFlag(flags, "output-key") ?? specFile?.model?.outputKey;
+      const model = httpAdapter({
+        url,
+        ...(outputKey ? { outputKey } : {}),
+      });
+
+      const tolFlag = getStringFlag(flags, "tolerance");
+      const tolerance = tolFlag ? Number(tolFlag) : (specFile?.model?.tolerance ?? 0.01);
+
+      const modelContract = new ModelContract({
+        model,
+        features,
+        seed: specFile?.model?.seed ?? 42,
+        ...(specFile?.model?.maxSamples !== undefined
+          ? { maxSamples: specFile.model.maxSamples }
+          : {}),
+      });
+
+      if (hasExplicitModelRules) {
+        for (const token of monotonicTokens) {
+          const { feature, direction } = parseMonotonicToken(token);
+          modelContract.addMonotonicity({ feature, direction, tolerance });
+        }
+        for (const col of invariantCols) {
+          modelContract.addInvariance({ feature: col, tolerance });
+        }
+        for (const col of boundaryCols) {
+          modelContract.addBoundary({ feature: col });
+        }
+      } else {
+        const numericBoundaries = profile.columns
+          .filter((c) => c.type === "number" && c.min !== undefined && c.max !== undefined)
+          .slice(0, 3);
+        for (const col of numericBoundaries) {
+          modelContract.addBoundary({ feature: col.column });
+        }
+        for (const idCol of profile.likelyIdColumns.slice(0, 2)) {
+          modelContract.addInvariance({ feature: idCol, tolerance });
+        }
+        if (numericBoundaries.length === 0 && profile.likelyIdColumns.length === 0) {
+          const firstCol = profile.columns[0]?.column;
+          if (firstCol) modelContract.addInvariance({ feature: firstCol, tolerance });
+        }
       }
-      for (const col of boundaryCols) {
-        modelContract.addBoundary({ feature: col });
+
+      modelReport = await modelContract.test(rows);
+      modelReport.printSummary();
+      allPassed = allPassed && modelReport.passed;
+
+      const existingFailures = getStringFlag(flags, "failures-out") ?? "mbs-artifacts/failed_cases.json";
+      if (flags["replay"] && existsSync(existingFailures)) {
+        replayReport = await replayFailures(model, existingFailures);
+        replayReport.printSummary();
+        allPassed = allPassed && replayReport.passed;
       }
     } else {
-      const numericBoundaries = profile.columns
-        .filter((c) => c.type === "number" && c.min !== undefined && c.max !== undefined)
-        .slice(0, 3);
-      for (const col of numericBoundaries) {
-        modelContract.addBoundary({ feature: col.column });
-      }
-      for (const idCol of profile.likelyIdColumns.slice(0, 2)) {
-        modelContract.addInvariance({ feature: idCol, tolerance });
-      }
-      if (numericBoundaries.length === 0 && profile.likelyIdColumns.length === 0) {
-        const firstCol = profile.columns[0]?.column;
-        if (firstCol) modelContract.addInvariance({ feature: firstCol, tolerance });
-      }
+      console.log(`\n[ModelContract] SKIPPED — ${projectScan.modelSummary}`);
     }
-
-    modelReport = await modelContract.test(rows);
-    modelReport.printSummary();
-    allPassed = allPassed && modelReport.passed;
-
-    const existingFailures = getStringFlag(flags, "failures-out") ?? "mbs-artifacts/failed_cases.json";
-    if (flags["replay"] && existsSync(existingFailures)) {
-      replayReport = await replayFailures(model, existingFailures);
-      replayReport.printSummary();
-      allPassed = allPassed && replayReport.passed;
+  } else {
+    if (hasExplicitModelRules || url) {
+      throw new Error("No dataset found to run ModelContract tests against.");
     }
+    console.log("\n[Dataset & Model] No CSV dataset found in project — showing Project X-Ray & Code Purity only.");
   }
 
   // Save unified artifacts automatically unless disabled with --no-artifacts
@@ -457,9 +475,10 @@ async function handleCheck(
       jsonOut,
       JSON.stringify(
         {
-          dataFile: dataPath,
-          profile,
-          dataReport: dataReport.data,
+          ...(dataPath ? { dataFile: dataPath } : {}),
+          projectScan,
+          ...(profile ? { profile } : {}),
+          ...(dataReport ? { dataReport: dataReport.data } : {}),
           ...(modelReport ? { modelReport: modelReport.data } : {}),
           ...(replayReport ? { replayReport: replayReport.data } : {}),
         },
@@ -470,9 +489,10 @@ async function handleCheck(
     );
 
     const html = renderUnifiedReportHTML({
-      dataFile: dataPath,
-      profile,
-      dataReport: dataReport.data,
+      ...(dataPath ? { dataFile: dataPath } : {}),
+      projectScan,
+      ...(profile ? { profile } : {}),
+      ...(dataReport ? { dataReport: dataReport.data } : {}),
       ...(modelReport ? { modelReport: modelReport.data } : {}),
       ...(replayReport ? { replayReport: replayReport.data } : {}),
     });

@@ -4,7 +4,7 @@ import type { ModelFailureRecord } from "../rules/types.js";
 import type { DataRow, ModelAdapter } from "../types.js";
 
 export const FAILURE_SCHEMA_VERSION = "1.0";
-export const PACKAGE_VERSION = "0.2.0";
+export const PACKAGE_VERSION = "0.3.0";
 
 export interface FailureStorePayload {
   readonly schemaVersion: "1.0";

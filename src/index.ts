@@ -87,6 +87,14 @@ export {
 } from "./reporting/html-export.js";
 export type { UnifiedReportInput } from "./reporting/html-export.js";
 
+export { printProjectScan, scanProject } from "./scanner/project-scanner.js";
+export type {
+  DiscoveredFile,
+  ProjectScanResult,
+  PurityCheck,
+  PurityStatus,
+} from "./scanner/project-scanner.js";
+
 export { runCli } from "./cli-runner.js";
 export type { PortableSpecFile } from "./cli-runner.js";
 

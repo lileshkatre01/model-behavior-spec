@@ -4,6 +4,7 @@ import type { ModelContractReportData } from "../core/model-contract.js";
 import type { DataContractReportData } from "../data/data-contract.js";
 import type { DatasetProfile } from "../data/profiler.js";
 import type { ReplayReportData } from "../failures/store.js";
+import type { ProjectScanResult } from "../scanner/project-scanner.js";
 
 function escapeHtml(value: unknown): string {
   return String(value)
@@ -171,17 +172,20 @@ export function renderDataReportHTML(report: DataContractReportData): string {
 
 export interface UnifiedReportInput {
   readonly dataFile?: string;
-  readonly profile: DatasetProfile;
-  readonly dataReport: DataContractReportData;
+  readonly projectScan?: ProjectScanResult;
+  readonly profile?: DatasetProfile;
+  readonly dataReport?: DataContractReportData;
   readonly modelReport?: ModelContractReportData;
   readonly replayReport?: ReplayReportData;
 }
 
-/** Renders a combined all-in-one HTML report covering Dataset Profile, DataContract, ModelContract, and Replay. */
+/** Renders a combined all-in-one HTML report covering Project X-Ray, Dataset Profile, DataContract, ModelContract, and Replay. */
 export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
-  const { dataFile, profile, dataReport, modelReport, replayReport } = input;
+  const { dataFile, projectScan, profile, dataReport, modelReport, replayReport } = input;
+  const purityFailed = projectScan?.purityChecks.some((c) => c.status === "fail") ?? false;
   const overallPassed =
-    dataReport.passed &&
+    !purityFailed &&
+    (dataReport?.passed ?? true) &&
     (modelReport?.passed ?? true) &&
     (replayReport?.passed ?? true);
   const badge = `<span class="badge ${overallPassed ? "pass" : "fail"}">${overallPassed ? "PASS" : "FAIL"}</span>`;
@@ -189,37 +193,81 @@ export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
   const cards = `
   <div class="cards">
     <div class="card"><div class="label">Overall Status</div><div class="val">${badge}</div></div>
-    <div class="card"><div class="label">Dataset Rows &times; Cols</div><div class="val">${profile.totalRows} &times; ${profile.totalColumns}</div></div>
-    <div class="card"><div class="label">Data Checks (Pass/Fail)</div><div class="val">${dataReport.summary.passCount} / ${dataReport.summary.failCount}</div></div>
+    ${projectScan ? `<div class="card"><div class="label">Code Purity Score</div><div class="val">${projectScan.purityScore}/100</div></div>` : ""}
+    <div class="card"><div class="label">Dataset Rows &times; Cols</div><div class="val">${profile ? `${profile.totalRows} &times; ${profile.totalColumns}` : "No CSV"}</div></div>
+    <div class="card"><div class="label">Data Checks (Pass/Fail)</div><div class="val">${dataReport ? `${dataReport.summary.passCount} / ${dataReport.summary.failCount}` : "N/A"}</div></div>
     <div class="card"><div class="label">Model Failures</div><div class="val">${modelReport ? modelReport.summary.totalFailures : "N/A"}</div></div>
   </div>`;
 
-  const profileRows = profile.columns
-    .map((c) => {
-      const range =
-        c.min !== undefined && c.max !== undefined
-          ? `${c.min} .. ${c.max} (mean ${c.mean})`
-          : c.sampleValues.join(", ");
-      return `<tr>
-        <td><code>${escapeHtml(c.column)}</code></td>
-        <td>${escapeHtml(c.type)}</td>
-        <td>${c.uniqueCount}</td>
-        <td>${c.missingCount} (${(c.missingRate * 100).toFixed(1)}%)</td>
-        <td><code>${escapeHtml(range)}</code></td>
-      </tr>`;
-    })
-    .join("\n");
+  let scanSection = "";
+  if (projectScan) {
+    const purityRows = projectScan.purityChecks
+      .map(
+        (c) => `<tr>
+        <td><code>${escapeHtml(c.id)}</code></td>
+        <td><span class="badge ${escapeHtml(c.status)}">${escapeHtml(c.status.toUpperCase())}</span></td>
+        <td>${escapeHtml(c.message)}</td>
+      </tr>`
+      )
+      .join("\n");
 
-  const dataCheckRows = dataReport.checks
-    .map(
-      (c) => `<tr>
-      <td><code>${escapeHtml(c.id)}</code></td>
-      <td>${escapeHtml(c.kind)}</td>
-      <td><span class="badge ${escapeHtml(c.status)}">${escapeHtml(c.status.toUpperCase())}</span></td>
-      <td>${escapeHtml(c.message)}</td>
-    </tr>`
-    )
-    .join("\n");
+    scanSection = `
+    <h2>Project X-Ray &amp; Codebase Purity</h2>
+    <table>
+      <tbody>
+        <tr><td><strong>Project Type</strong></td><td><code>${escapeHtml(projectScan.projectKind)}</code></td></tr>
+        <tr><td><strong>Frameworks</strong></td><td>${escapeHtml(projectScan.detectedFrameworks.join(", ") || "None detected")}</td></tr>
+        <tr><td><strong>Model Status</strong></td><td>${escapeHtml(projectScan.modelSummary)}</td></tr>
+        <tr><td><strong>Datasets Found</strong></td><td>${escapeHtml(projectScan.datasets.map((d) => d.path).join(", ") || "None")}</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Purity Check</th><th>Status</th><th>Details</th></tr></thead>
+      <tbody>${purityRows}</tbody>
+    </table>`;
+  }
+
+  let dataSection = "";
+  if (profile && dataReport) {
+    const profileRows = profile.columns
+      .map((c) => {
+        const range =
+          c.min !== undefined && c.max !== undefined
+            ? `${c.min} .. ${c.max} (mean ${c.mean})`
+            : c.sampleValues.join(", ");
+        return `<tr>
+          <td><code>${escapeHtml(c.column)}</code></td>
+          <td>${escapeHtml(c.type)}</td>
+          <td>${c.uniqueCount}</td>
+          <td>${c.missingCount} (${(c.missingRate * 100).toFixed(1)}%)</td>
+          <td><code>${escapeHtml(range)}</code></td>
+        </tr>`;
+      })
+      .join("\n");
+
+    const dataCheckRows = dataReport.checks
+      .map(
+        (c) => `<tr>
+        <td><code>${escapeHtml(c.id)}</code></td>
+        <td>${escapeHtml(c.kind)}</td>
+        <td><span class="badge ${escapeHtml(c.status)}">${escapeHtml(c.status.toUpperCase())}</span></td>
+        <td>${escapeHtml(c.message)}</td>
+      </tr>`
+      )
+      .join("\n");
+
+    dataSection = `
+    <h2>Dataset Column Health Profile</h2>
+    <table>
+      <thead><tr><th>Column</th><th>Type</th><th>Unique</th><th>Missing</th><th>Range / Samples</th></tr></thead>
+      <tbody>${profileRows}</tbody>
+    </table>
+    <h2>DataContract Checks</h2>
+    <table>
+      <thead><tr><th>Check ID</th><th>Kind</th><th>Status</th><th>Message</th></tr></thead>
+      <tbody>${dataCheckRows}</tbody>
+    </table>`;
+  }
 
   let modelSection = "";
   if (modelReport) {
@@ -270,18 +318,10 @@ export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
 
   return wrapHtmlShell(
     "mbs • Unified Data & Model Behavior Report",
-    dataFile ? `Source: ${dataFile}` : "Automated Contract Verification",
+    dataFile ? `Source: ${dataFile}` : "Automated Project X-Ray & Contract Verification",
     `${cards}
-    <h2>Dataset Column Health Profile</h2>
-    <table>
-      <thead><tr><th>Column</th><th>Type</th><th>Unique</th><th>Missing</th><th>Range / Samples</th></tr></thead>
-      <tbody>${profileRows}</tbody>
-    </table>
-    <h2>DataContract Checks</h2>
-    <table>
-      <thead><tr><th>Check ID</th><th>Kind</th><th>Status</th><th>Message</th></tr></thead>
-      <tbody>${dataCheckRows}</tbody>
-    </table>
+    ${scanSection}
+    ${dataSection}
     ${modelSection}
     ${replaySection}`
   );
