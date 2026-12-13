@@ -26,6 +26,9 @@ export type {
   SinglePredictFn,
 } from "./adapters/function-adapter.js";
 
+export { httpAdapter } from "./adapters/http-adapter.js";
+export type { HttpAdapterOptions } from "./adapters/http-adapter.js";
+
 export { loadCSV, parseCSV } from "./data/csv-loader.js";
 export type { CsvParseOptions } from "./data/csv-loader.js";
 
@@ -74,6 +77,9 @@ export {
   renderModelReportHTML,
   writeHTMLReport,
 } from "./reporting/html-export.js";
+
+export { runCli } from "./cli-runner.js";
+export type { PortableSpecFile } from "./cli-runner.js";
 
 export type {
   BehavioralRuleType,
