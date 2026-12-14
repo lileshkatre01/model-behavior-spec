@@ -41,19 +41,15 @@ npm install -g model-behavior-spec
 
 After installing (`npm i -D model-behavior-spec` or `npm i -g model-behavior-spec`), you get the short **`mbs`** command:
 
-**Instant One-Command Full X-Ray & Summary (Zero Flags Required):**
+**Instant One-Command Terminal Boxed Report (Zero Flags Required):**
 
 ```bash
 # Run in ANY AI/ML/Data project folder:
-# Auto-discovers datasets, detects ML models & frameworks (or reports "No ML model found"),
-# audits codebase purity, profiles columns, and saves unified HTML/JSON reports!
+# Prints a structured Unicode boxed summary directly in your terminal!
 npx mbs
 
-# Open the unified browser dashboard automatically
-npx mbs --open
-
 # Or target a specific CSV / live HTTP model endpoint
-npx mbs ./data/eval.csv --url http://localhost:8000/predict --open
+npx mbs ./data/eval.csv --url http://localhost:8000/predict
 ```
 
 **Manual / Specific Control (CI/CD & Custom Rules):**

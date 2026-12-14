@@ -7,11 +7,12 @@ import { httpAdapter } from "./adapters/http-adapter.js";
 import { ModelContract, type ModelContractReport } from "./core/model-contract.js";
 import { loadCSV } from "./data/csv-loader.js";
 import { DataContract, inferSchema } from "./data/data-contract.js";
-import { printDatasetProfile, profileDataset, type DatasetProfile } from "./data/profiler.js";
+import { profileDataset, type DatasetProfile } from "./data/profiler.js";
 import type { EmpiricalTrendSpec } from "./data/trend.js";
 import { replayFailures, type ReplayReport } from "./failures/store.js";
 import { renderUnifiedReportHTML, writeHTMLReport } from "./reporting/html-export.js";
-import { printProjectScan, scanProject } from "./scanner/project-scanner.js";
+import { renderTerminalDashboard } from "./reporting/terminal-ui.js";
+import { scanProject } from "./scanner/project-scanner.js";
 import type { DataRow, FeatureSchema, MonotonicDirection } from "./types.js";
 
 export interface PortableSpecFile {
@@ -322,18 +323,10 @@ async function handleCheck(
     : undefined;
 
   const projectScan = await scanProject(process.cwd());
-  printProjectScan(projectScan);
 
   let dataPath = getStringFlag(flags, "data") ?? positionalData ?? specFile?.dataFile;
   if (!dataPath && projectScan.datasets.length > 0) {
     dataPath = projectScan.datasets[0]!.path;
-    console.log(
-      `\n[Auto-Selected Dataset] ${dataPath}${
-        projectScan.datasets.length > 1
-          ? ` (+${projectScan.datasets.length - 1} more in project)`
-          : ""
-      }`
-    );
   }
 
   let profile: DatasetProfile | undefined;
@@ -366,7 +359,6 @@ async function handleCheck(
     const rows = await loadDatasetFile(dataPath);
     const features = specFile?.features ?? inferSchema(rows);
     profile = profileDataset(rows, features);
-    printDatasetProfile(profile);
 
     const dataContract = new DataContract({ features });
     for (const col of specFile?.data?.unique ?? []) dataContract.expectUnique(col);
@@ -380,7 +372,6 @@ async function handleCheck(
     }
 
     dataReport = dataContract.validate(rows);
-    dataReport.printSummary();
     allPassed = allPassed && dataReport.passed;
 
     // One-command smart mode: if --url is passed with zero explicit rules, auto-test boundary + ID invariance
@@ -435,24 +426,21 @@ async function handleCheck(
       }
 
       modelReport = await modelContract.test(rows);
-      modelReport.printSummary();
       allPassed = allPassed && modelReport.passed;
 
       const existingFailures = getStringFlag(flags, "failures-out") ?? "mbs-artifacts/failed_cases.json";
       if (flags["replay"] && existsSync(existingFailures)) {
         replayReport = await replayFailures(model, existingFailures);
-        replayReport.printSummary();
         allPassed = allPassed && replayReport.passed;
       }
-    } else {
-      console.log(`\n[ModelContract] SKIPPED — ${projectScan.modelSummary}`);
     }
   } else {
     if (hasExplicitModelRules || url) {
       throw new Error("No dataset found to run ModelContract tests against.");
     }
-    console.log("\n[Dataset & Model] No CSV dataset found in project — showing Project X-Ray & Code Purity only.");
   }
+
+  const savedArtifacts: string[] = [];
 
   // Save unified artifacts automatically unless disabled with --no-artifacts
   if (!flags["no-artifacts"]) {
@@ -467,7 +455,7 @@ async function handleCheck(
 
     if (modelReport && (explicitFail || !modelReport.passed)) {
       await modelReport.saveFailures(failOut);
-      console.log(`Saved failures to ${failOut}`);
+      savedArtifacts.push(failOut);
     }
 
     await mkdir(dirname(jsonOut), { recursive: true });
@@ -487,6 +475,7 @@ async function handleCheck(
       ),
       "utf-8"
     );
+    savedArtifacts.push(jsonOut);
 
     const html = renderUnifiedReportHTML({
       ...(dataPath ? { dataFile: dataPath } : {}),
@@ -497,12 +486,24 @@ async function handleCheck(
       ...(replayReport ? { replayReport: replayReport.data } : {}),
     });
     await writeHTMLReport(htmlOut, html);
-    console.log(`Saved HTML report to ${htmlOut}`);
+    savedArtifacts.push(htmlOut);
 
     if (flags["open"]) {
       openInBrowser(htmlOut);
     }
   }
+
+  console.log(
+    renderTerminalDashboard({
+      ...(dataPath ? { dataFile: dataPath } : {}),
+      projectScan,
+      ...(profile ? { profile } : {}),
+      ...(dataReport ? { dataReport: dataReport.data } : {}),
+      ...(modelReport ? { modelReport: modelReport.data } : {}),
+      ...(replayReport ? { replayReport: replayReport.data } : {}),
+      savedArtifacts,
+    })
+  );
 
   if (flags["no-exit-code"]) return 0;
   return allPassed ? 0 : 1;

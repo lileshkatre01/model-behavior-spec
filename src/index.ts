@@ -87,6 +87,13 @@ export {
 } from "./reporting/html-export.js";
 export type { UnifiedReportInput } from "./reporting/html-export.js";
 
+export {
+  renderBoxTable,
+  renderKeyValueBox,
+  renderTerminalDashboard,
+} from "./reporting/terminal-ui.js";
+export type { TerminalDashboardInput } from "./reporting/terminal-ui.js";
+
 export { printProjectScan, scanProject } from "./scanner/project-scanner.js";
 export type {
   DiscoveredFile,

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runCli, scanProject } from "../src/index.js";
+import { renderBoxTable, renderTerminalDashboard, runCli, scanProject } from "../src/index.js";
 
 describe("Phase 7: Zero-Config Project X-Ray & Codebase Purity", () => {
   it("detects no-model codebase and reports purity checks cleanly", async () => {
@@ -62,5 +62,22 @@ describe("Phase 7: Zero-Config Project X-Ray & Codebase Purity", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("renders structured Unicode boxed tables for terminal display", () => {
+    const table = renderBoxTable({
+      title: "Sample Box",
+      headers: ["Col", "Status"],
+      rows: [["debt", "PASS"]],
+    });
+    expect(table).toContain("┌");
+    expect(table).toContain("│ debt");
+    expect(table).toContain("└");
+
+    const dashboard = renderTerminalDashboard({
+      dataFile: "eval.csv",
+    });
+    expect(dashboard).toContain("MODEL-BEHAVIOR-SPEC (mbs) • TERMINAL REPORT");
+    expect(dashboard).toContain("eval.csv");
   });
 });
