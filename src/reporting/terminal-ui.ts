@@ -1,3 +1,4 @@
+import type { PythonInspectionResult } from "../adapters/python-adapter.js";
 import type { ModelContractReportData } from "../core/model-contract.js";
 import type { DataContractReportData } from "../data/data-contract.js";
 import type { DatasetProfile } from "../data/profiler.js";
@@ -7,6 +8,7 @@ import type { ProjectScanResult } from "../scanner/project-scanner.js";
 export interface TerminalDashboardInput {
   readonly dataFile?: string;
   readonly projectScan?: ProjectScanResult;
+  readonly pythonInspection?: PythonInspectionResult;
   readonly profile?: DatasetProfile;
   readonly dataReport?: DataContractReportData;
   readonly modelReport?: ModelContractReportData;
@@ -158,6 +160,7 @@ export function renderTerminalDashboard(input: TerminalDashboardInput): string {
   const {
     dataFile,
     projectScan,
+    pythonInspection,
     profile,
     dataReport,
     modelReport,
@@ -217,6 +220,69 @@ export function renderTerminalDashboard(input: TerminalDashboardInput): string {
         ]),
       })
     );
+  }
+
+  // 2b. Python Model Intelligence & Evaluation Metrics Box
+  if (pythonInspection && pythonInspection.artifacts.length > 0) {
+    const primary = pythonInspection.artifacts.find((a) => a.role === "estimator");
+    const modelInfoRows: Array<[string, string]> = [];
+
+    if (primary) {
+      const paramStr = Object.entries(primary.params)
+        .slice(0, 6)
+        .map(([k, v]) => `${k}=${String(v)}`)
+        .join(", ");
+      modelInfoRows.push(
+        ["Model File", pythonInspection.primaryModelPath?.split(/[\\/]/).pop() ?? primary.path],
+        ["Algorithm", `${primary.className} (${primary.module})`],
+        ["Hyperparams", paramStr || "Default parameters"],
+        [
+          "Preprocessors",
+          [
+            pythonInspection.scalerPath?.split(/[\\/]/).pop(),
+            pythonInspection.columnsPath?.split(/[\\/]/).pop(),
+          ]
+            .filter(Boolean)
+            .join(", ") || "None (direct input)",
+        ]
+      );
+      if (primary.expectedFeatures.length > 0) {
+        modelInfoRows.push([
+          "Model Features",
+          `${primary.expectedFeatures.length} cols (${primary.expectedFeatures.slice(0, 6).join(", ")}${primary.expectedFeatures.length > 6 ? ", ..." : ""})`,
+        ]);
+      }
+    }
+
+    if (pythonInspection.metrics) {
+      const m = pythonInspection.metrics;
+      if (m.taskType === "classification") {
+        const parts = [`Accuracy=${((m.accuracy ?? 0) * 100).toFixed(2)}%`];
+        if (m.f1 !== undefined) parts.push(`F1=${m.f1}`);
+        if (m.precision !== undefined) parts.push(`Precision=${m.precision}`);
+        if (m.recall !== undefined) parts.push(`Recall=${m.recall}`);
+        modelInfoRows.push(
+          ["Task / Target", `Classification -> "${m.targetColumn}" (${m.evaluatedRows} rows)`],
+          ["Metrics", parts.join(" | ")]
+        );
+      } else {
+        modelInfoRows.push(
+          ["Task / Target", `Regression -> "${m.targetColumn}" (${m.evaluatedRows} rows)`],
+          ["Metrics", `R2=${m.r2} | RMSE=${m.rmse} | MAE=${m.mae}`]
+        );
+      }
+    }
+
+    for (const art of pythonInspection.artifacts.filter((a) => a.loadError)) {
+      modelInfoRows.push(["Load Warning", `${art.path.split(/[\\/]/).pop()}: ${art.loadError}`]);
+    }
+    for (const diag of pythonInspection.diagnostics) {
+      modelInfoRows.push(["Diagnostic", diag]);
+    }
+
+    if (modelInfoRows.length > 0) {
+      sections.push(renderKeyValueBox("Model Intelligence & Metrics", modelInfoRows));
+    }
   }
 
   // 3. Dataset Column Health Table
@@ -318,11 +384,13 @@ export function renderTerminalDashboard(input: TerminalDashboardInput): string {
       );
     }
   } else if (projectScan) {
+    const reason =
+      pythonInspection?.diagnostics[0] ??
+      projectScan.modelSummary;
     sections.push(
       renderKeyValueBox("ModelContract", [
         ["Status", formatStatusBadge("skip")],
-        ["Reason", projectScan.modelSummary],
-        ["Tip", "Pass --url http://localhost:8000/predict to run live behavioural rules"],
+        ["Reason", reason],
       ])
     );
   }

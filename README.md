@@ -41,15 +41,16 @@ npm install -g model-behavior-spec
 
 After installing (`npm i -D model-behavior-spec` or `npm i -g model-behavior-spec`), you get the short **`mbs`** command:
 
-**Instant One-Command Terminal Boxed Report (Zero Flags Required):**
+**Instant One-Command Terminal Boxed Report (Zero Flags, Zero Server Needed):**
 
 ```bash
 # Run in ANY AI/ML/Data project folder:
-# Prints a structured Unicode boxed summary directly in your terminal!
+# Automatically inspects .pkl/.joblib models (algorithm, hyperparams, Accuracy/F1/R²),
+# audits codebase purity, profiles CSV datasets, and runs ModelContract locally in terminal boxes!
 npx mbs
 
-# Or target a specific CSV / live HTTP model endpoint
-npx mbs ./data/eval.csv --url http://localhost:8000/predict
+# Or add custom behavioral rules on local Python models or HTTP endpoints
+npx mbs --monotonic "+age,-income"
 ```
 
 **Manual / Specific Control (CI/CD & Custom Rules):**

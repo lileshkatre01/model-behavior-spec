@@ -29,6 +29,18 @@ export type {
 export { httpAdapter } from "./adapters/http-adapter.js";
 export type { HttpAdapterOptions } from "./adapters/http-adapter.js";
 
+export {
+  findPythonExecutable,
+  inspectPythonModels,
+  pythonModelAdapter,
+} from "./adapters/python-adapter.js";
+export type {
+  ModelMetricsSummary,
+  PythonAdapterOptions,
+  PythonInspectionResult,
+  PythonModelArtifactInfo,
+} from "./adapters/python-adapter.js";
+
 export { loadCSV, parseCSV } from "./data/csv-loader.js";
 export type { CsvParseOptions } from "./data/csv-loader.js";
 

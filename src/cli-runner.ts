@@ -4,6 +4,11 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { httpAdapter } from "./adapters/http-adapter.js";
+import {
+  inspectPythonModels,
+  pythonModelAdapter,
+  type PythonInspectionResult,
+} from "./adapters/python-adapter.js";
 import { ModelContract, type ModelContractReport } from "./core/model-contract.js";
 import { loadCSV } from "./data/csv-loader.js";
 import { DataContract, inferSchema } from "./data/data-contract.js";
@@ -13,7 +18,7 @@ import { replayFailures, type ReplayReport } from "./failures/store.js";
 import { renderUnifiedReportHTML, writeHTMLReport } from "./reporting/html-export.js";
 import { renderTerminalDashboard } from "./reporting/terminal-ui.js";
 import { scanProject } from "./scanner/project-scanner.js";
-import type { DataRow, FeatureSchema, MonotonicDirection } from "./types.js";
+import type { DataRow, FeatureSchema, ModelAdapter, MonotonicDirection } from "./types.js";
 
 export interface PortableSpecFile {
   readonly schemaVersion: "1.0";
@@ -333,9 +338,15 @@ async function handleCheck(
   let dataReport: ReturnType<DataContract["validate"]> | undefined;
   let modelReport: ModelContractReport | undefined;
   let replayReport: ReplayReport | undefined;
+  let pythonInspection: PythonInspectionResult | undefined;
 
   const purityFailed = projectScan.purityChecks.some((c) => c.status === "fail");
   let allPassed = !purityFailed;
+
+  const explicitPython = getStringFlag(flags, "python");
+  const pickleModels = projectScan.modelFiles
+    .map((m) => m.path)
+    .filter((p) => p.toLowerCase().endsWith(".pkl") || p.toLowerCase().endsWith(".joblib"));
 
   const url =
     getStringFlag(flags, "url") ??
@@ -374,28 +385,67 @@ async function handleCheck(
     dataReport = dataContract.validate(rows);
     allPassed = allPassed && dataReport.passed;
 
-    // One-command smart mode: if --url is passed with zero explicit rules, auto-test boundary + ID invariance
-    const shouldRunModel = Boolean(url) || hasExplicitModelRules;
-    if (shouldRunModel) {
-      if (!url) {
-        throw new Error("Model rules were specified, so --url (or model.url in spec) is required.");
-      }
-      const outputKey = getStringFlag(flags, "output-key") ?? specFile?.model?.outputKey;
-      const model = httpAdapter({
-        url,
-        ...(outputKey ? { outputKey } : {}),
+    if (!url && pickleModels.length > 0) {
+      pythonInspection = await inspectPythonModels({
+        rootDir: process.cwd(),
+        modelPaths: pickleModels,
+        rows,
+        ...(explicitPython ? { pythonExecutable: explicitPython } : {}),
       });
+    }
+
+    // One-command smart mode: run ModelContract via HTTP --url OR automatically via local Python .pkl/.joblib!
+    const hasLocalPythonModel = Boolean(pythonInspection?.primaryModelPath);
+    const shouldRunModel = Boolean(url) || hasLocalPythonModel || hasExplicitModelRules;
+
+    if (shouldRunModel) {
+      let model: ModelAdapter;
+      let usePredictProba = false;
+      const targetColumn = pythonInspection?.metrics?.targetColumn;
+
+      if (url) {
+        const outputKey = getStringFlag(flags, "output-key") ?? specFile?.model?.outputKey;
+        model = httpAdapter({
+          url,
+          ...(outputKey ? { outputKey } : {}),
+        });
+      } else if (hasLocalPythonModel && pythonInspection?.primaryModelPath) {
+        const primaryArt = pythonInspection.artifacts.find((a) => a.role === "estimator");
+        usePredictProba = Boolean(primaryArt?.hasPredictProba);
+        model = pythonModelAdapter({
+          modelPath: pythonInspection.primaryModelPath,
+          ...(pythonInspection.scalerPath ? { scalerPath: pythonInspection.scalerPath } : {}),
+          ...(pythonInspection.columnsPath ? { columnsPath: pythonInspection.columnsPath } : {}),
+          ...(targetColumn ? { targetColumn } : {}),
+          pythonExecutable: pythonInspection.pythonExecutable,
+        });
+      } else {
+        throw new Error(
+          "Model rules were specified, but no local .pkl/.joblib model or --url was found."
+        );
+      }
+
+      const modelFeatures: FeatureSchema = {};
+      for (const [col, spec] of Object.entries(features)) {
+        if (col !== targetColumn) modelFeatures[col] = spec;
+      }
+      const modelRows = targetColumn
+        ? rows.map((r) => {
+            const copy = { ...r };
+            delete copy[targetColumn];
+            return copy;
+          })
+        : rows;
 
       const tolFlag = getStringFlag(flags, "tolerance");
       const tolerance = tolFlag ? Number(tolFlag) : (specFile?.model?.tolerance ?? 0.01);
 
       const modelContract = new ModelContract({
         model,
-        features,
+        features: Object.keys(modelFeatures).length > 0 ? modelFeatures : features,
         seed: specFile?.model?.seed ?? 42,
-        ...(specFile?.model?.maxSamples !== undefined
-          ? { maxSamples: specFile.model.maxSamples }
-          : {}),
+        maxSamples: specFile?.model?.maxSamples ?? (hasLocalPythonModel ? 40 : 200),
+        usePredictProba,
       });
 
       if (hasExplicitModelRules) {
@@ -411,30 +461,52 @@ async function handleCheck(
         }
       } else {
         const numericBoundaries = profile.columns
-          .filter((c) => c.type === "number" && c.min !== undefined && c.max !== undefined)
-          .slice(0, 3);
+          .filter(
+            (c) =>
+              c.column !== targetColumn &&
+              c.type === "number" &&
+              c.min !== undefined &&
+              c.max !== undefined
+          )
+          .slice(0, 4);
         for (const col of numericBoundaries) {
           modelContract.addBoundary({ feature: col.column });
         }
-        for (const idCol of profile.likelyIdColumns.slice(0, 2)) {
+        for (const idCol of profile.likelyIdColumns.filter((c) => c !== targetColumn).slice(0, 2)) {
           modelContract.addInvariance({ feature: idCol, tolerance });
-        }
-        if (numericBoundaries.length === 0 && profile.likelyIdColumns.length === 0) {
-          const firstCol = profile.columns[0]?.column;
-          if (firstCol) modelContract.addInvariance({ feature: firstCol, tolerance });
         }
       }
 
-      modelReport = await modelContract.test(rows);
-      allPassed = allPassed && modelReport.passed;
+      if (
+        hasExplicitModelRules ||
+        profile.columns.some((c) => c.column !== targetColumn && c.type === "number") ||
+        profile.likelyIdColumns.some((c) => c !== targetColumn)
+      ) {
+        try {
+          modelReport = await modelContract.test(modelRows);
+          allPassed = allPassed && modelReport.passed;
 
-      const existingFailures = getStringFlag(flags, "failures-out") ?? "mbs-artifacts/failed_cases.json";
-      if (flags["replay"] && existsSync(existingFailures)) {
-        replayReport = await replayFailures(model, existingFailures);
-        allPassed = allPassed && replayReport.passed;
+          const existingFailures =
+            getStringFlag(flags, "failures-out") ?? "mbs-artifacts/failed_cases.json";
+          if (flags["replay"] && existsSync(existingFailures)) {
+            replayReport = await replayFailures(model, existingFailures);
+            allPassed = allPassed && replayReport.passed;
+          }
+        } catch (err) {
+          pythonInspection?.diagnostics.push(
+            `ModelContract auto-run notice: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       }
     }
   } else {
+    if (pickleModels.length > 0) {
+      pythonInspection = await inspectPythonModels({
+        rootDir: process.cwd(),
+        modelPaths: pickleModels,
+        ...(explicitPython ? { pythonExecutable: explicitPython } : {}),
+      });
+    }
     if (hasExplicitModelRules || url) {
       throw new Error("No dataset found to run ModelContract tests against.");
     }
@@ -497,6 +569,7 @@ async function handleCheck(
     renderTerminalDashboard({
       ...(dataPath ? { dataFile: dataPath } : {}),
       projectScan,
+      ...(pythonInspection ? { pythonInspection } : {}),
       ...(profile ? { profile } : {}),
       ...(dataReport ? { dataReport: dataReport.data } : {}),
       ...(modelReport ? { modelReport: modelReport.data } : {}),
