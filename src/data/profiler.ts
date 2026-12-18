@@ -39,9 +39,13 @@ function looksLikeIdColumn(name: string): boolean {
   const lower = name.toLowerCase();
   return (
     lower === "id" ||
+    lower === "uuid" ||
     lower.endsWith("_id") ||
-    lower.endsWith("id") && lower.length <= 12 ||
-    lower === "uuid"
+    lower.endsWith("-id") ||
+    /^(?:user|customer|applicant|product|review|order|record|device|account|session|row|item)id$/i.test(
+      name
+    ) ||
+    /[a-z]Id$/.test(name)
   );
 }
 

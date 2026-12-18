@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import type { DataRow, ModelAdapter } from "../types.js";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { DataRow, FeatureSchema, ModelAdapter } from "../types.js";
 
 export interface PythonModelArtifactInfo {
   readonly path: string;
@@ -36,6 +36,8 @@ export interface PythonInspectionResult {
   readonly columnsPath?: string;
   readonly artifacts: PythonModelArtifactInfo[];
   readonly metrics?: ModelMetricsSummary;
+  readonly syntheticFeatures?: FeatureSchema;
+  readonly syntheticRows?: DataRow[];
   readonly diagnostics: string[];
 }
 
@@ -377,12 +379,60 @@ if primary_model is not None and rows:
         except Exception as e:
             diagnostics.append(f"Auto-metric check skipped for target '{target_col}': {type(e).__name__}: {str(e)}")
 
+synthetic_features = None
+synthetic_rows = None
+if primary_model is not None and not rows:
+    try:
+        feat_names = (
+            [str(x) for x in list(primary_model.feature_names_in_)]
+            if hasattr(primary_model, "feature_names_in_")
+            else (list(columns_list) if columns_list else None)
+        )
+        if not feat_names and hasattr(primary_model, "n_features_in_"):
+            feat_names = [f"f{i}" for i in range(int(primary_model.n_features_in_))]
+
+        if feat_names:
+            sc = scaler_obj
+            if sc is None and hasattr(primary_model, "named_steps"):
+                for step in primary_model.named_steps.values():
+                    if hasattr(step, "mean_") or hasattr(step, "data_min_"):
+                        sc = step
+                        break
+
+            bounds = {}
+            for idx, fname in enumerate(feat_names):
+                lo, hi = 0.0, 1.0
+                if sc is not None and hasattr(sc, "data_min_") and hasattr(sc, "data_max_") and idx < len(sc.data_min_):
+                    lo = float(sc.data_min_[idx])
+                    hi = float(sc.data_max_[idx])
+                elif sc is not None and hasattr(sc, "mean_") and hasattr(sc, "scale_") and idx < len(sc.mean_):
+                    m = float(sc.mean_[idx])
+                    s = max(float(sc.scale_[idx]), 1e-3)
+                    lo = round(m - 1.5 * s, 4)
+                    hi = round(m + 1.5 * s, 4)
+                if lo >= hi:
+                    hi = lo + 1.0
+                bounds[fname] = {"type": "number", "min": lo, "max": hi}
+
+            synthetic_features = bounds
+            synthetic_rows = []
+            for r_i in range(6):
+                frac = r_i / 5.0
+                row_obj = {}
+                for fname, b in bounds.items():
+                    row_obj[fname] = round(b["min"] + frac * (b["max"] - b["min"]), 4)
+                synthetic_rows.append(row_obj)
+    except Exception as e:
+        diagnostics.append(f"Synthetic probe generation skipped: {type(e).__name__}: {str(e)}")
+
 print(json.dumps({
     "primaryModelPath": primary_path,
     "scalerPath": scaler_path,
     "columnsPath": columns_path,
     "artifacts": artifacts,
     "metrics": metrics,
+    "syntheticFeatures": synthetic_features,
+    "syntheticRows": synthetic_rows,
     "diagnostics": diagnostics,
 }))
 `;
@@ -398,43 +448,64 @@ def load_artifact(path):
         with open(path, "rb") as f:
             return pickle.load(f)
 
-payload = json.loads(sys.stdin.read())
-model = load_artifact(payload["modelPath"])
-scaler = load_artifact(payload["scalerPath"]) if payload.get("scalerPath") else None
-cols = load_artifact(payload["columnsPath"]) if payload.get("columnsPath") else None
-rows = payload["rows"]
-use_proba = bool(payload.get("useProba", False))
-drop_col = payload.get("targetColumn")
-
-if drop_col:
-    rows = [{k: v for k, v in r.items() if k != drop_col} for r in rows]
+init_line = sys.stdin.readline()
+if not init_line:
+    sys.exit(0)
+cfg = json.loads(init_line)
+model = load_artifact(cfg["modelPath"])
+scaler = load_artifact(cfg["scalerPath"]) if cfg.get("scalerPath") else None
+cols = load_artifact(cfg["columnsPath"]) if cfg.get("columnsPath") else None
+drop_col = cfg.get("targetColumn")
 
 expected = list(model.feature_names_in_) if hasattr(model, "feature_names_in_") else (list(cols) if cols else None)
 use_scaler = None if "Pipeline" in type(model).__name__ else scaler
 
 try:
     import pandas as pd
-    df = pd.DataFrame(rows)
-    if expected:
-        missing = [c for c in expected if c not in df.columns]
-        if missing:
-            df = pd.get_dummies(df)
-        df = df.reindex(columns=expected, fill_value=0)
-    X = use_scaler.transform(df.values if hasattr(use_scaler, "n_features_in_") else df) if use_scaler is not None else df
+    HAS_PD = True
 except Exception:
-    feat_cols = expected or [k for k in rows[0].keys() if isinstance(rows[0][k], (int, float))]
-    X = [[float(r.get(c, 0) or 0) for c in feat_cols] for r in rows]
-    if use_scaler is not None:
-        X = use_scaler.transform(X)
+    HAS_PD = False
 
-if use_proba and hasattr(model, "predict_proba"):
-    probs = model.predict_proba(X)
-    out = [float(p[-1]) for p in probs]
-else:
-    preds = model.predict(X)
-    out = [float(v.item() if hasattr(v, "item") else v) for v in preds]
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+        rows = req["rows"]
+        use_proba = bool(req.get("useProba", False))
+        if drop_col:
+            rows = [{k: v for k, v in r.items() if k != drop_col} for r in rows]
 
-print(json.dumps({"predictions": out}))
+        if HAS_PD:
+            df = pd.DataFrame(rows)
+            if expected:
+                missing = [c for c in expected if c not in df.columns]
+                if missing:
+                    df = pd.get_dummies(df)
+                df = df.reindex(columns=expected, fill_value=0)
+            X = use_scaler.transform(df.values if hasattr(use_scaler, "n_features_in_") else df) if use_scaler is not None else df
+        else:
+            feat_cols = expected or [k for k in rows[0].keys() if isinstance(rows[0][k], (int, float))]
+            X = [[float(r.get(c, 0) or 0) for c in feat_cols] for r in rows]
+            if use_scaler is not None:
+                X = use_scaler.transform(X)
+
+        if use_proba and hasattr(model, "predict_proba"):
+            probs = model.predict_proba(X)
+            out = [float(p[-1]) if hasattr(p, "__len__") else float(p) for p in probs]
+        else:
+            preds = model.predict(X)
+            out = [float(v.item() if hasattr(v, "item") else v) for v in preds]
+
+        sys.stdout.write(json.dumps({"predictions": out}) + "\n")
+        sys.stdout.flush()
+    except Exception as e:
+        sys.stdout.write(json.dumps({"error": f"{type(e).__name__}: {str(e)}"}) + "\n")
+        sys.stdout.flush()
 `;
 
 /**
@@ -510,23 +581,102 @@ export function pythonModelAdapter(options: PythonAdapterOptions): ModelAdapter 
     return resolvedPython;
   };
 
-  const invoke = async (rows: readonly DataRow[], useProba: boolean): Promise<number[]> => {
-    if (rows.length === 0) return [];
+  let worker: ChildProcessWithoutNullStreams | undefined;
+  let buffer = "";
+  let stderrBuf = "";
+  let idleTimer: NodeJS.Timeout | undefined;
+  let queue: Promise<void> = Promise.resolve();
+  const waiters: Array<{
+    resolve: (line: string) => void;
+    reject: (err: Error) => void;
+  }> = [];
+
+  const resetIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (worker && waiters.length === 0) {
+        worker.stdin.end();
+        worker = undefined;
+      }
+    }, 1500);
+    idleTimer.unref();
+  };
+
+  const ensureWorker = async (): Promise<ChildProcessWithoutNullStreams> => {
+    if (worker && !worker.killed && worker.exitCode === null) {
+      return worker;
+    }
     const exe = await getPython();
-    const out = await runPythonScript(
-      exe,
-      PYTHON_PREDICT_SCRIPT,
-      JSON.stringify({
-        modelPath,
-        scalerPath,
-        columnsPath,
+    const child = spawn(exe, ["-u", "-c", PYTHON_PREDICT_SCRIPT], {
+      cwd: tmpdir(),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    child.unref();
+    buffer = "";
+    stderrBuf = "";
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf-8");
+      let nlIdx = buffer.indexOf("\n");
+      while (nlIdx !== -1) {
+        const line = buffer.slice(0, nlIdx).trim();
+        buffer = buffer.slice(nlIdx + 1);
+        const w = waiters.shift();
+        if (w) w.resolve(line);
+        nlIdx = buffer.indexOf("\n");
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf-8");
+    });
+
+    child.on("close", (code) => {
+      worker = undefined;
+      while (waiters.length > 0) {
+        const w = waiters.shift()!;
+        w.reject(new Error(stderrBuf.trim() || `Python worker exited (${String(code)})`));
+      }
+    });
+
+    child.stdin.write(
+      `${JSON.stringify({
+        modelPath: resolve(modelPath),
+        ...(scalerPath ? { scalerPath: resolve(scalerPath) } : {}),
+        ...(columnsPath ? { columnsPath: resolve(columnsPath) } : {}),
         targetColumn,
-        rows,
-        useProba,
-      })
+      })}\n`
     );
-    const parsed = JSON.parse(out) as { predictions: number[] };
-    return parsed.predictions;
+    worker = child;
+    return child;
+  };
+
+  const invoke = (rows: readonly DataRow[], useProba: boolean): Promise<number[]> => {
+    if (rows.length === 0) return Promise.resolve([]);
+
+    const task = queue.then(async () => {
+      const child = await ensureWorker();
+      if (idleTimer) clearTimeout(idleTimer);
+
+      const line = await new Promise<string>((resolve, reject) => {
+        waiters.push({ resolve, reject });
+        child.stdin.write(`${JSON.stringify({ rows, useProba })}\n`);
+      });
+
+      resetIdle();
+      const parsed = JSON.parse(line) as { predictions?: number[]; error?: string };
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+      return parsed.predictions ?? [];
+    });
+
+    queue = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
   };
 
   return {

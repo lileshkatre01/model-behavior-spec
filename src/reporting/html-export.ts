@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import type { PythonInspectionResult } from "../adapters/python-adapter.js";
 import type { ModelContractReportData } from "../core/model-contract.js";
 import type { DataContractReportData } from "../data/data-contract.js";
 import type { DatasetProfile } from "../data/profiler.js";
@@ -173,15 +174,17 @@ export function renderDataReportHTML(report: DataContractReportData): string {
 export interface UnifiedReportInput {
   readonly dataFile?: string;
   readonly projectScan?: ProjectScanResult;
+  readonly pythonInspection?: PythonInspectionResult;
   readonly profile?: DatasetProfile;
   readonly dataReport?: DataContractReportData;
   readonly modelReport?: ModelContractReportData;
   readonly replayReport?: ReplayReportData;
 }
 
-/** Renders a combined all-in-one HTML report covering Project X-Ray, Dataset Profile, DataContract, ModelContract, and Replay. */
+/** Renders a combined all-in-one HTML report covering Project X-Ray, Model Metrics, Dataset Profile, DataContract, ModelContract, and Replay. */
 export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
-  const { dataFile, projectScan, profile, dataReport, modelReport, replayReport } = input;
+  const { dataFile, projectScan, pythonInspection, profile, dataReport, modelReport, replayReport } =
+    input;
   const purityFailed = projectScan?.purityChecks.some((c) => c.status === "fail") ?? false;
   const overallPassed =
     !purityFailed &&
@@ -225,6 +228,34 @@ export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
       <thead><tr><th>Purity Check</th><th>Status</th><th>Details</th></tr></thead>
       <tbody>${purityRows}</tbody>
     </table>`;
+  }
+
+  let pythonSection = "";
+  if (pythonInspection && pythonInspection.artifacts.length > 0) {
+    const primary = pythonInspection.artifacts.find((a) => a.role === "estimator");
+    const infoRows: string[] = [];
+    if (primary) {
+      infoRows.push(
+        `<tr><td><strong>Model File</strong></td><td><code>${escapeHtml(pythonInspection.primaryModelPath?.split(/[\\/]/).pop() ?? primary.path)}</code></td></tr>`,
+        `<tr><td><strong>Algorithm</strong></td><td><code>${escapeHtml(primary.className)}</code> (${escapeHtml(primary.module)})</td></tr>`
+      );
+    }
+    if (pythonInspection.metrics) {
+      const m = pythonInspection.metrics;
+      const metricText =
+        m.taskType === "classification"
+          ? `Accuracy=${((m.accuracy ?? 0) * 100).toFixed(2)}%${m.f1 !== undefined ? ` | F1=${m.f1}` : ""}${m.precision !== undefined ? ` | Precision=${m.precision}` : ""}${m.recall !== undefined ? ` | Recall=${m.recall}` : ""}`
+          : `R2=${m.r2} | RMSE=${m.rmse} | MAE=${m.mae}`;
+      infoRows.push(
+        `<tr><td><strong>Target Column</strong></td><td><code>${escapeHtml(m.targetColumn)}</code> (${m.evaluatedRows} rows)</td></tr>`,
+        `<tr><td><strong>Metrics</strong></td><td>${escapeHtml(metricText)}</td></tr>`
+      );
+    }
+    if (infoRows.length > 0) {
+      pythonSection = `
+      <h2>Model Intelligence &amp; Metrics</h2>
+      <table><tbody>${infoRows.join("\n")}</tbody></table>`;
+    }
   }
 
   let dataSection = "";
@@ -321,6 +352,7 @@ export function renderUnifiedReportHTML(input: UnifiedReportInput): string {
     dataFile ? `Source: ${dataFile}` : "Automated Project X-Ray & Contract Verification",
     `${cards}
     ${scanSection}
+    ${pythonSection}
     ${dataSection}
     ${modelSection}
     ${replaySection}`

@@ -27,6 +27,29 @@ export interface MonotonicityRuleConfig extends ToleranceConfig {
   readonly rationale?: string;
 }
 
+/**
+ * Parses shorthand monotonicity tokens like "+debt", "-income", or "debt:increasing".
+ */
+export function parseMonotonicShorthand(token: string): {
+  feature: string;
+  direction: MonotonicDirection;
+} {
+  const trimmed = token.trim();
+  if (trimmed.startsWith("+") && trimmed.length > 1) {
+    return { feature: trimmed.slice(1).trim(), direction: "increasing" };
+  }
+  if (trimmed.startsWith("-") && trimmed.length > 1) {
+    return { feature: trimmed.slice(1).trim(), direction: "decreasing" };
+  }
+  const [feature, dir] = trimmed.split(":");
+  if (feature && feature.trim().length > 0 && (dir === "increasing" || dir === "decreasing")) {
+    return { feature: feature.trim(), direction: dir };
+  }
+  throw new Error(
+    `Invalid monotonic shorthand "${token}". Use "+feature", "-feature", or "feature:increasing|decreasing".`
+  );
+}
+
 export function validateMonotonicityRule(
   rule: MonotonicityRuleConfig,
   spec: FeatureSpec | undefined

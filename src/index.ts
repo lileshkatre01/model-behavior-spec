@@ -125,6 +125,7 @@ export type {
   RuleEvaluationOutcome,
 } from "./rules/types.js";
 
+export { parseMonotonicShorthand } from "./rules/monotonicity.js";
 export type { MonotonicityRuleConfig } from "./rules/monotonicity.js";
 export type { InvarianceRuleConfig } from "./rules/invariance.js";
 export type { BoundaryRuleConfig } from "./rules/boundary.js";

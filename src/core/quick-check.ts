@@ -1,7 +1,8 @@
 import { functionAdapter, type BatchPredictFn } from "../adapters/function-adapter.js";
 import { ModelContract, type ModelContractReport } from "../core/model-contract.js";
 import { inferSchema } from "../data/data-contract.js";
-import type { DataRow, FeatureSchema, ModelAdapter, MonotonicDirection } from "../types.js";
+import { parseMonotonicShorthand } from "../rules/monotonicity.js";
+import type { DataRow, FeatureSchema, ModelAdapter } from "../types.js";
 
 export interface QuickCheckOptions {
   /** Shorthand monotonicity specs, e.g. ["+debt", "-income", "temperature:increasing"]. */
@@ -14,26 +15,6 @@ export interface QuickCheckOptions {
   readonly tolerance?: number;
   readonly seed?: number;
   readonly maxSamples?: number;
-}
-
-function parseMonotonicShorthand(token: string): {
-  feature: string;
-  direction: MonotonicDirection;
-} {
-  const trimmed = token.trim();
-  if (trimmed.startsWith("+") && trimmed.length > 1) {
-    return { feature: trimmed.slice(1), direction: "increasing" };
-  }
-  if (trimmed.startsWith("-") && trimmed.length > 1) {
-    return { feature: trimmed.slice(1), direction: "decreasing" };
-  }
-  const [feature, dir] = trimmed.split(":");
-  if (feature && (dir === "increasing" || dir === "decreasing")) {
-    return { feature: feature.trim(), direction: dir };
-  }
-  throw new Error(
-    `Invalid monotonic shorthand "${token}". Use "+feature", "-feature", or "feature:increasing|decreasing".`
-  );
 }
 
 /**

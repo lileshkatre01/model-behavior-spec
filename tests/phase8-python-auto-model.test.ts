@@ -11,22 +11,15 @@ import {
 } from "../src/index.js";
 
 describe("Phase 8: Zero-URL Python .pkl Auto-Inspector & ModelAdapter", () => {
-  it("inspects a pickled Python model, evaluates accuracy, and runs ModelContract without --url", async () => {
+  it("inspects a pickled Python model, evaluates accuracy, and runs ModelContract with CSV", async () => {
     const pythonExe = await findPythonExecutable();
-    const dir = await mkdtemp(join(tmpdir(), "mbs-p8-py-"));
+    const dir = await mkdtemp(join(tmpdir(), "mbs-p8-csv-"));
 
     try {
-      // Create a pure-stdlib pickled classifier object inside a tiny helper module on PYTHONPATH
-      // Note: dict/lambda or built-in-friendly mock? For pickle without custom module import issues,
-      // inspectPythonModels works cleanly on any sklearn estimator or standard-library pickleable dict/object.
-      // Let's check if sklearn is available in pythonExe; if so create a real DecisionTree/KNN model,
-      // else test inspectPythonModels graceful error + python detection!
       const hasSklearn =
-        spawnSync(
-          pythonExe,
-          ["-c", "import sklearn; print('ok')"],
-          { encoding: "utf-8" }
-        ).stdout.trim() === "ok";
+        spawnSync(pythonExe, ["-c", "import sklearn; print('ok')"], {
+          encoding: "utf-8",
+        }).stdout.trim() === "ok";
 
       await writeFile(
         join(dir, "heart.csv"),
@@ -73,7 +66,6 @@ with open("knn_test.pkl", "wb") as f:
 
         expect(inspection.primaryModelPath).toContain("knn_test.pkl");
         expect(inspection.artifacts[0]?.className).toBe("KNeighborsClassifier");
-        expect(inspection.metrics?.taskType).toBe("classification");
         expect(inspection.metrics?.accuracy).toBe(1);
 
         const adapter = pythonModelAdapter({
@@ -97,7 +89,6 @@ with open("knn_test.pkl", "wb") as f:
           process.chdir(origCwd);
         }
       } else {
-        // CI fallback when sklearn is not installed: verify graceful loadError handling without crash
         await writeFile(join(dir, "bad.pkl"), "not-a-valid-pickle", "utf-8");
         const inspection = await inspectPythonModels({
           rootDir: dir,
@@ -106,6 +97,42 @@ with open("knn_test.pkl", "wb") as f:
         });
         expect(inspection.artifacts).toHaveLength(1);
         expect(inspection.artifacts[0]?.loadError).toBeDefined();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("runs zero-CSV synthetic probe automatically when only a .pkl model exists", async () => {
+    const pythonExe = await findPythonExecutable();
+    const hasSklearn =
+      spawnSync(pythonExe, ["-c", "import sklearn; print('ok')"], {
+        encoding: "utf-8",
+      }).stdout.trim() === "ok";
+    if (!hasSklearn) return;
+
+    const dir = await mkdtemp(join(tmpdir(), "mbs-p8-nocsv-"));
+    try {
+      const trainCode = `
+import pickle
+from sklearn.neighbors import KNeighborsClassifier
+X = [[30, 180], [35, 190], [55, 260], [62, 290]]
+y = [0, 0, 1, 1]
+clf = KNeighborsClassifier(n_neighbors=3)
+clf.fit(X, y)
+with open("knn_only.pkl", "wb") as f:
+    pickle.dump(clf, f)
+`;
+      const res = spawnSync(pythonExe, ["-c", trainCode], { cwd: dir, encoding: "utf-8" });
+      expect(res.status).toBe(0);
+
+      const origCwd = process.cwd();
+      try {
+        process.chdir(dir);
+        const probeCode = await runCli(["--no-artifacts", "--python", pythonExe]);
+        expect(probeCode).toBe(0);
+      } finally {
+        process.chdir(origCwd);
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

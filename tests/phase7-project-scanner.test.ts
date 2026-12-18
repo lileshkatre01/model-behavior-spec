@@ -3,7 +3,15 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { renderBoxTable, renderTerminalDashboard, runCli, scanProject } from "../src/index.js";
+import {
+  parseMonotonicShorthand,
+  profileDataset,
+  renderBoxTable,
+  renderTerminalDashboard,
+  renderUnifiedReportHTML,
+  runCli,
+  scanProject,
+} from "../src/index.js";
 
 describe("Phase 7: Zero-Config Project X-Ray & Codebase Purity", () => {
   it("detects no-model codebase and reports purity checks cleanly", async () => {
@@ -79,5 +87,60 @@ describe("Phase 7: Zero-Config Project X-Ray & Codebase Purity", () => {
     });
     expect(dashboard).toContain("MODEL-BEHAVIOR-SPEC (mbs) • TERMINAL REPORT");
     expect(dashboard).toContain("eval.csv");
+  });
+
+  it("handles ID column detection, test-file detection, monotonic shorthands, and HTML metrics consistently", async () => {
+    const profile = profileDataset([
+      { userId: "U1", review_id: 1, humid: 60, paid: 100, valid: 1 },
+      { userId: "U2", review_id: 2, humid: 60, paid: 100, valid: 1 },
+    ]);
+    expect(profile.likelyIdColumns).toEqual(["userId", "review_id"]);
+    expect(profile.duplicateIdColumns).toEqual([]);
+
+    expect(() => parseMonotonicShorthand("+")).toThrow(/Invalid monotonic/i);
+    expect(() => parseMonotonicShorthand("-")).toThrow(/Invalid monotonic/i);
+    expect(parseMonotonicShorthand("+debt")).toEqual({
+      feature: "debt",
+      direction: "increasing",
+    });
+
+    const dir = await mkdtemp(join(tmpdir(), "mbs-p7-refine-"));
+    try {
+      await writeFile(join(dir, "contest.py"), "x = 1\n", "utf-8");
+      const scan = await scanProject(dir);
+      expect(scan.purityChecks.find((c) => c.id === "automated_tests")?.status).toBe("warn");
+
+      const html = renderUnifiedReportHTML({
+        projectScan: scan,
+        pythonInspection: {
+          pythonExecutable: "python",
+          primaryModelPath: "knn.pkl",
+          artifacts: [
+            {
+              path: "knn.pkl",
+              role: "estimator",
+              className: "KNeighborsClassifier",
+              module: "sklearn.neighbors",
+              hasPredict: true,
+              hasPredictProba: true,
+              params: { n_neighbors: 5 },
+              expectedFeatures: ["age"],
+            },
+          ],
+          metrics: {
+            taskType: "classification",
+            targetColumn: "target",
+            evaluatedRows: 50,
+            accuracy: 0.92,
+            f1: 0.91,
+          },
+          diagnostics: [],
+        },
+      });
+      expect(html).toContain("Model Intelligence &amp; Metrics");
+      expect(html).toContain("Accuracy=92.00%");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

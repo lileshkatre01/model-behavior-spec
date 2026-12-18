@@ -153,9 +153,7 @@ export async function scanProject(rootDir: string = process.cwd()): Promise<Proj
     }
 
     if (
-      baseLower.includes("test") ||
-      baseLower.endsWith(".test.ts") ||
-      baseLower.endsWith(".spec.ts")
+      /(?:^|[\\/._-])tests?(?:[\\/._-]|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(f.relPath)
     ) {
       hasTests = true;
     }

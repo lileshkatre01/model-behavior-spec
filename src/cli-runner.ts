@@ -17,6 +17,7 @@ import type { EmpiricalTrendSpec } from "./data/trend.js";
 import { replayFailures, type ReplayReport } from "./failures/store.js";
 import { renderUnifiedReportHTML, writeHTMLReport } from "./reporting/html-export.js";
 import { renderTerminalDashboard } from "./reporting/terminal-ui.js";
+import { parseMonotonicShorthand } from "./rules/monotonicity.js";
 import { scanProject } from "./scanner/project-scanner.js";
 import type { DataRow, FeatureSchema, ModelAdapter, MonotonicDirection } from "./types.js";
 
@@ -109,20 +110,34 @@ function parseListFlag(val: string | undefined): string[] {
     .filter(Boolean);
 }
 
-function parseMonotonicToken(token: string): {
-  feature: string;
-  direction: MonotonicDirection;
-} {
-  const trimmed = token.trim();
-  if (trimmed.startsWith("+")) return { feature: trimmed.slice(1), direction: "increasing" };
-  if (trimmed.startsWith("-")) return { feature: trimmed.slice(1), direction: "decreasing" };
-  const [feature, dir] = trimmed.split(":");
-  if (feature && (dir === "increasing" || dir === "decreasing")) {
-    return { feature: feature.trim(), direction: dir };
+function resolveTolerance(flags: Record<string, string | boolean>, specTolerance?: number): number {
+  const tolFlag = getStringFlag(flags, "tolerance");
+  const tolerance = tolFlag !== undefined ? Number(tolFlag) : (specTolerance ?? 0.01);
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    throw new Error(`Invalid --tolerance "${String(tolFlag)}": expected a finite number >= 0.`);
   }
-  throw new Error(
-    `Invalid monotonic token "${token}". Use "+feature", "-feature", or "feature:increasing|decreasing".`
-  );
+  return tolerance;
+}
+
+function applyExplicitModelRules(
+  contract: ModelContract,
+  opts: {
+    monotonicTokens: readonly string[];
+    invariantCols: readonly string[];
+    boundaryCols: readonly string[];
+    tolerance: number;
+  }
+): void {
+  for (const token of opts.monotonicTokens) {
+    const { feature, direction } = parseMonotonicShorthand(token);
+    contract.addMonotonicity({ feature, direction, tolerance: opts.tolerance });
+  }
+  for (const col of opts.invariantCols) {
+    contract.addInvariance({ feature: col, tolerance: opts.tolerance });
+  }
+  for (const col of opts.boundaryCols) {
+    contract.addBoundary({ feature: col });
+  }
 }
 
 function parseTrendToken(token: string): EmpiricalTrendSpec {
@@ -437,8 +452,7 @@ async function handleCheck(
           })
         : rows;
 
-      const tolFlag = getStringFlag(flags, "tolerance");
-      const tolerance = tolFlag ? Number(tolFlag) : (specFile?.model?.tolerance ?? 0.01);
+      const tolerance = resolveTolerance(flags, specFile?.model?.tolerance);
 
       const modelContract = new ModelContract({
         model,
@@ -449,16 +463,12 @@ async function handleCheck(
       });
 
       if (hasExplicitModelRules) {
-        for (const token of monotonicTokens) {
-          const { feature, direction } = parseMonotonicToken(token);
-          modelContract.addMonotonicity({ feature, direction, tolerance });
-        }
-        for (const col of invariantCols) {
-          modelContract.addInvariance({ feature: col, tolerance });
-        }
-        for (const col of boundaryCols) {
-          modelContract.addBoundary({ feature: col });
-        }
+        applyExplicitModelRules(modelContract, {
+          monotonicTokens,
+          invariantCols,
+          boundaryCols,
+          tolerance,
+        });
       } else {
         const numericBoundaries = profile.columns
           .filter(
@@ -477,11 +487,13 @@ async function handleCheck(
         }
       }
 
-      if (
+      const hasAnyRule =
         hasExplicitModelRules ||
         profile.columns.some((c) => c.column !== targetColumn && c.type === "number") ||
-        profile.likelyIdColumns.some((c) => c !== targetColumn)
-      ) {
+        profile.likelyIdColumns.some((c) => c !== targetColumn);
+
+      if (hasAnyRule) {
+        const isAutoPythonOnly = !url && !hasExplicitModelRules;
         try {
           modelReport = await modelContract.test(modelRows);
           allPassed = allPassed && modelReport.passed;
@@ -493,10 +505,15 @@ async function handleCheck(
             allPassed = allPassed && replayReport.passed;
           }
         } catch (err) {
+          if (!isAutoPythonOnly) throw err;
           pythonInspection?.diagnostics.push(
             `ModelContract auto-run notice: ${err instanceof Error ? err.message : String(err)}`
           );
         }
+      } else {
+        pythonInspection?.diagnostics.push(
+          "No numeric or ID columns detected for automatic rules; pass --monotonic or --invariant."
+        );
       }
     }
   } else {
@@ -506,8 +523,54 @@ async function handleCheck(
         modelPaths: pickleModels,
         ...(explicitPython ? { pythonExecutable: explicitPython } : {}),
       });
+
+      if (
+        pythonInspection.primaryModelPath &&
+        pythonInspection.syntheticFeatures &&
+        pythonInspection.syntheticRows &&
+        pythonInspection.syntheticRows.length > 0
+      ) {
+        const primaryArt = pythonInspection.artifacts.find((a) => a.role === "estimator");
+        const model = pythonModelAdapter({
+          modelPath: pythonInspection.primaryModelPath,
+          ...(pythonInspection.scalerPath ? { scalerPath: pythonInspection.scalerPath } : {}),
+          ...(pythonInspection.columnsPath ? { columnsPath: pythonInspection.columnsPath } : {}),
+          pythonExecutable: pythonInspection.pythonExecutable,
+        });
+
+        const tolerance = resolveTolerance(flags, specFile?.model?.tolerance);
+        const probeContract = new ModelContract({
+          model,
+          features: pythonInspection.syntheticFeatures,
+          seed: specFile?.model?.seed ?? 42,
+          usePredictProba: Boolean(primaryArt?.hasPredictProba),
+        });
+
+        if (hasExplicitModelRules) {
+          applyExplicitModelRules(probeContract, {
+            monotonicTokens,
+            invariantCols,
+            boundaryCols,
+            tolerance,
+          });
+        } else {
+          for (const feat of Object.keys(pythonInspection.syntheticFeatures).slice(0, 4)) {
+            probeContract.addBoundary({ feature: feat });
+          }
+        }
+
+        try {
+          modelReport = await probeContract.test(pythonInspection.syntheticRows);
+          allPassed = allPassed && modelReport.passed;
+        } catch (err) {
+          if (hasExplicitModelRules) throw err;
+          pythonInspection.diagnostics.push(
+            `Synthetic probe skipped: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
     }
-    if (hasExplicitModelRules || url) {
+    if ((hasExplicitModelRules && !modelReport) || url) {
       throw new Error("No dataset found to run ModelContract tests against.");
     }
   }
@@ -537,6 +600,7 @@ async function handleCheck(
         {
           ...(dataPath ? { dataFile: dataPath } : {}),
           projectScan,
+          ...(pythonInspection ? { pythonInspection } : {}),
           ...(profile ? { profile } : {}),
           ...(dataReport ? { dataReport: dataReport.data } : {}),
           ...(modelReport ? { modelReport: modelReport.data } : {}),
@@ -552,6 +616,7 @@ async function handleCheck(
     const html = renderUnifiedReportHTML({
       ...(dataPath ? { dataFile: dataPath } : {}),
       projectScan,
+      ...(pythonInspection ? { pythonInspection } : {}),
       ...(profile ? { profile } : {}),
       ...(dataReport ? { dataReport: dataReport.data } : {}),
       ...(modelReport ? { modelReport: modelReport.data } : {}),
